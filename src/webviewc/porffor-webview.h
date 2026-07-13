@@ -17,6 +17,7 @@ void  porffor_webview_run(int wv);
 void  porffor_webview_terminate(int wv);
 int   porffor_webview_has_msg(int wv);
 int   porffor_webview_msg_code(int wv);
+int   porffor_webview_read_msg(int wv);
 const char* porffor_webview_msg_arg(int wv);
 
 #ifdef __cplusplus

@@ -177,6 +177,15 @@ int porffor_webview_msg_code(int wv) {
   return ctx->msgs[ctx->msg_tail % MAX_MSGS].code;
 }
 
+int porffor_webview_read_msg(int wv) {
+  ctx_t* ctx = get_ctx(wv);
+  if (!ctx) return 0;
+  if (ctx->msg_head == ctx->msg_tail) return 0;
+  int code = ctx->msgs[ctx->msg_tail % MAX_MSGS].code;
+  ctx->msg_tail++;
+  return code;
+}
+
 const char* porffor_webview_msg_arg(int wv) {
   ctx_t* ctx = get_ctx(wv);
   if (!ctx) return "";

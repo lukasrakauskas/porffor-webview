@@ -5,7 +5,7 @@ const {
   porffor_webview_set_html,
   porffor_webview_set_size,
   porffor_webview_has_msg,
-  porffor_webview_msg_code
+  porffor_webview_read_msg
 } = Porffor.dlopen("./build/webview.dylib", {
   porffor_webview_create:   { parameters: ["i32"], result: "i32" },
   porffor_webview_poll:     { parameters: ["i32"], result: "i32" },
@@ -13,7 +13,7 @@ const {
   porffor_webview_set_html: { parameters: ["i32", "buffer"], result: "void" },
   porffor_webview_set_size: { parameters: ["i32", "i32", "i32"], result: "void" },
   porffor_webview_has_msg:  { parameters: ["i32"], result: "i32" },
-  porffor_webview_msg_code: { parameters: ["i32"], result: "i32" },
+  porffor_webview_read_msg: { parameters: ["i32"], result: "i32" },
 });
 
 function makeHTML(count) {
@@ -45,7 +45,7 @@ var running = 1;
 while (running) {
   running = porffor_webview_poll(wv);
   if (porffor_webview_has_msg(wv)) {
-    var msg = porffor_webview_msg_code(wv);
+    var msg = porffor_webview_read_msg(wv);
     if (msg === HASH_INC) { count = count + 1; }
     else if (msg === HASH_DEC) { count = count - 1; }
     porffor_webview_set_html(wv, makeHTML(count));
