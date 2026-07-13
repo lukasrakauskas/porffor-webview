@@ -32,7 +32,22 @@ typedef struct {
 
 static ctx_t contexts[MAX_CTX];
 
-/* Binding callback for IPC: JS calls window.__porffor(...) */
+/* Hash the first N chars of a string using polynomial hash.
+   N=5 stays within int32 range (no overflow) and matches
+   Porffor's f64 arithmetic precisely (no precision loss). */
+#define IPC_HASH_N 5
+
+static int hash_action(const char* s) {
+  int h = 0;
+  for (int i = 0; i < IPC_HASH_N && s[i] && s[i] != '"'; i++) {
+    h = h * 31 + (unsigned char)s[i];
+  }
+  return h;
+}
+
+/* Binding callback for IPC: JS calls window.__porffor(...)
+   req = JSON array of arguments, e.g. '["increment"]'
+   The action name starts at req+2 (after the opening '["'). */
 static void on_ipc(const char* id, const char* req, void* arg) {
   ctx_t* ctx = (ctx_t*)arg;
   msg_t* msg = &ctx->msgs[ctx->msg_head % MAX_MSGS];
@@ -40,11 +55,7 @@ static void on_ipc(const char* id, const char* req, void* arg) {
   if (len > MAX_MSG_LEN - 1) len = MAX_MSG_LEN - 1;
   memcpy(msg->arg, req, len);
   msg->arg[len] = 0;
-  int hash = 0;
-  for (int i = 0; i < len && i < 32; i++) {
-    hash = hash * 31 + req[i];
-  }
-  msg->code = hash;
+  msg->code = hash_action(req + 2);
   ctx->msg_head++;
   webview_return(ctx->wv, id, 0, "\"ok\"");
 }

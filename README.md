@@ -57,15 +57,15 @@ make run
 
 ### Interactive counter (examples/counter/)
 
-Demonstrates polling event loop + IPC from webview via `window.__porffor()`.
+Demonstrates polling event loop + IPC + `eval()` for state management.
 
 ```bash
 make run-counter
 ```
 
 Buttons in the webview call `window.__porffor('increment')` which the C layer
-intercepts via `webview_bind()`. The Porffor code polls `has_msg()` / `msg_code()`
-in its own event loop.
+intercepts via `webview_bind()`. The Porffor code polls `read_msg()` and calls
+`eval()` to update the counter — avoiding Porffor-side string+number concatenation.
 
 ## FFI API
 
@@ -84,8 +84,9 @@ All functions are exposed via `Porffor.dlopen("./build/webview.dylib", ...)`.
 | `porffor_webview_set_size` | `i32 handle, i32 w, i32 h` | `void` | Set window size |
 | `porffor_webview_navigate` | `i32 handle, buffer url` | `void` | Navigate to URL |
 | `porffor_webview_has_msg` | `i32 handle` | `i32 0/1` | Message pending? |
-| `porffor_webview_msg_code` | `i32 handle` | `i32 hash` | Read message hash |
-| `porffor_webview_msg_arg` | `i32 handle` | `buffer` | Read message arg string |
+| `porffor_webview_msg_code` | `i32 handle` | `i32 hash` | Peek message hash (no consume) |
+| `porffor_webview_read_msg` | `i32 handle` | `i32 hash` | Read & consume message hash |
+| `porffor_webview_msg_arg` | `i32 handle` | `buffer` | Read & consume message arg |
 
 ### Notes
 
@@ -104,8 +105,8 @@ webview JS ─── window.__porffor('action') ──► C binding callback
 Porffor ◄── msg_code() / msg_arg() ───────── reads + clears
 ```
 
-- Webview → Porffor: `window.__porffor(json_string)` → queued in ring buffer
-- Porffor → Webview: `webview_eval()` or `webview_set_html()`
+- Webview → Porffor: `window.__porffor(json_string)` → queued in ring buffer (use `read_msg` to consume)
+- Porffor → Webview: `webview_eval()` for JS evaluation or `webview_set_html()` for page replacement
 
 ## Project structure
 
