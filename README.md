@@ -7,19 +7,23 @@
 ## How it works
 
 ```
-    3 layers, ~100KB total
+            3 layers
 ┌──────────────────────────┐
-│  app.js → porf native    │  Your JS compiled AOT to native code
-│  Porffor.dlopen() ───────┼── FFI into system dylib
+│  app.js → porf native    │  JS compiled AOT to native code
+│  Porffor.dlopen() ───────┼── FFI into webview.dylib
 ├──────────────────────────┤
-│  webview.dylib (ObjC)    │  Thin C wrapper around macOS WebKit
+│  webview.dylib (C)       │  Thin C wrapper around webview/webview
 ├──────────────────────────┤
-│  WKWebView (macOS)       │  System native webview
+│  WKWebView / WebView2    │  System native webview (macOS, Win, Linux)
 └──────────────────────────┘
 ```
 
-Porffor compiles your JS → Wasm → C → native binary via `porf native`.
-The binary loads `webview.dylib` at runtime to create a native WebKit webview window.
+Porffor compiles JS → Wasm → C → native binary via `porf native`.
+The binary loads `webview.dylib` at runtime for a native webview window.
+
+The dylib is built with CMake using [webview/webview](https://github.com/webview/webview)
+(v0.12.0, MIT license) fetched at build time, providing clean C bindings for
+macOS WebKit, Windows WebView2, and Linux WebKitGTK.
 
 ## Quick start
 
@@ -27,15 +31,18 @@ The binary loads `webview.dylib` at runtime to create a native WebKit webview wi
 # Install Porffor
 npm install -g porffor
 
-# Build the webview dylib
+# Build the webview dylib + examples
+make
+
+# Or just the dylib
 make dylib
 
 # Write your app (see app.js)
-# Compile to native binary
-porf native app.js myapp
+# Compile and run:
+porf native app.js myapp && ./myapp
 
-# Run it
-./myapp
+# Or just:
+make run
 ```
 
 ## Examples
@@ -50,86 +57,97 @@ make run
 
 ### Interactive counter (examples/counter/)
 
-Demonstrates polling event loop + IPC from webview via `porffor://` URL scheme.
+Demonstrates polling event loop + IPC from webview via `window.__porffor()`.
 
 ```bash
-porf native examples/counter/app.js build/counter && ./build/counter
+make run-counter
 ```
 
-The webview buttons trigger `window.location = 'porffor://increment'` which the C
-wrapper intercepts via `WKNavigationDelegate`. The Porffor code polls
-`webview_has_msg()` / `webview_msg_code()` in its own event loop.
+Buttons in the webview call `window.__porffor('increment')` which the C layer
+intercepts via `webview_bind()`. The Porffor code polls `has_msg()` / `msg_code()`
+in its own event loop.
 
 ## FFI API
 
+All functions are exposed via `Porffor.dlopen("./build/webview.dylib", ...)`.
+
 | Function | Params | Returns | Description |
 |---|---|---|---|
-| `webview_create` | title, html, w, h | i32 handle | Creates window |
-| `webview_run` | handle | void | Blocks on event loop |
-| `webview_poll` | handle | i32 alive | Non-blocking poll |
-| `webview_destroy` | handle | void | Cleanup |
-| `webview_set_html` | handle, html | void | Load HTML |
-| `webview_eval` | handle, js | void | Execute JS |
-| `webview_set_title` | handle, title | void | Set window title |
-| `webview_has_msg` | handle | i32 0/1 | Message pending? |
-| `webview_msg_code` | handle | i32 hash | Read & clear msg |
+| `porffor_webview_create` | `i32 debug` | `i32 handle` | Create window (handle = 1-based index) |
+| `porffor_webview_destroy` | `i32 handle` | `void` | Cleanup |
+| `porffor_webview_run` | `i32 handle` | `void` | Blocking event loop |
+| `porffor_webview_poll` | `i32 handle` | `i32 alive` | Non-blocking poll (0 = terminated) |
+| `porffor_webview_terminate` | `i32 handle` | `void` | Signal termination |
+| `porffor_webview_set_html` | `i32 handle, buffer html` | `void` | Load HTML |
+| `porffor_webview_eval` | `i32 handle, buffer js` | `void` | Execute JS in webview |
+| `porffor_webview_set_title` | `i32 handle, buffer title` | `void` | Set window title |
+| `porffor_webview_set_size` | `i32 handle, i32 w, i32 h` | `void` | Set window size |
+| `porffor_webview_navigate` | `i32 handle, buffer url` | `void` | Navigate to URL |
+| `porffor_webview_has_msg` | `i32 handle` | `i32 0/1` | Message pending? |
+| `porffor_webview_msg_code` | `i32 handle` | `i32 hash` | Read message hash |
+| `porffor_webview_msg_arg` | `i32 handle` | `buffer` | Read message arg string |
+
+### Notes
+
+- `buffer` parameters receive a null-terminated string (Porffor passes the raw pointer).
+- Message arg is consumed on read (pop from queue). Call `msg_arg` after `has_msg`.
+- `msg_code` returns a simple 31-base hash of the first 32 chars of the JSON request.
+- Handle 0 = invalid/error.
 
 ## IPC architecture
 
 ```
-webview JS ──► porffor://action ──► WKNavigationDelegate
-                                         │
-                                    stores action
-                                         │
-Porffor ◄── webview_msg_code() ──── reads + clears
+webview JS ─── window.__porffor('action') ──► C binding callback
+                                                   │
+                                              stores {code, arg}
+                                                   │
+Porffor ◄── msg_code() / msg_arg() ───────── reads + clears
 ```
 
-Webview → Porffor: URL scheme `porffor://action`
-Porffor → Webview: `webview_eval()` or `webview_set_html()`
+- Webview → Porffor: `window.__porffor(json_string)` → queued in ring buffer
+- Porffor → Webview: `webview_eval()` or `webview_set_html()`
 
 ## Project structure
 
 ```
 desktop-js/
-├── Makefile              # build commands
-├── app.js                # minimal example app
-├── src/webview/
-│   └── window.m          # ObjC WebKit wrapper
+├── Makefile                # build commands
+├── app.js                  # minimal example (~50KB)
+├── src/webviewc/
+│   ├── CMakeLists.txt      # CMake build (FetchContent webview/webview)
+│   ├── porffor-webview.c   # C wrapper with handle table + IPC
+│   ├── porffor-webview.h   # public API header
+│   └── test.c              # standalone test
 ├── build/
-│   ├── webview.dylib     # compiled shared library
-│   ├── porf-desktop      # minimal example binary
-│   └── counter           # counter example binary
+│   ├── webview.dylib       # compiled shared library
+│   └── porf-desktop        # compiled binary
 ├── examples/counter/
-│   └── app.js            # interactive counter demo
+│   └── app.js              # interactive counter demo
 └── README.md
 ```
 
 ## Requirements
 
-- macOS 10.13+ (uses WKWebView)  
-- Porffor `npm install -g porffor`
-- Xcode Command Line Tools (`xcode-select --install`)
+- macOS 10.13+ (or Windows/Linux for cross-build)  
+- Porffor: `npm install -g porffor`
+- CMake 3.16+
+- Xcode CLT (`xcode-select --install`) or equivalent C/C++ toolchain
+- Linux: `webkit2gtk-4.1` dev packages
 
 ## Why Porffor Desktop?
 
 | | Porffor Desktop | Electron | Tauri | Deno Desktop |
 |---|---|---|---|---|
-| Binary size | ~100KB | ~150MB | ~3MB | ~40MB (Deno) |
+| Binary size | ~50KB | ~150MB | ~3MB | ~40MB |
 | Runtime | none | Node.js | Rust | Deno |
-| WebView | system WebKit | Chromium | system | system/CEF |
+| WebView | system | Chromium | system | system/CEF |
 | Compile | AOT JS→native | JIT | AOT Rust | JIT |
 
 ## Limitations
 
-- macOS only (WebKit on other platforms would need platform-specific dylibs)
-- Porffor's FFI only supports i32/void return types (no string returns)
-- Porffor's JS support is limited (experimental AOT compiler)
-- No hot reload, DevTools, or rich framework features
-- Simple `porffor://` URL scheme for IPC (polling-based)
-
-## Future
-
-- Windows WebView2 + Linux WebKitGTK backends
-- Proper string returns via shared memory
-- Multiple windows, native menus, file dialogs
-- Hot reload in development mode
+- Porffor's FFI only supports i32/void return types; string returns (`msg_arg`) use a
+  static buffer — consume before calling another string function.
+- Porffor's JS is experimental AOT compilation — long string concatenation may be buggy;
+  prefer single string literals.
+- No hot reload, DevTools, or rich framework features.
+- Polling-based IPC (ring buffer, hash-based message matching).

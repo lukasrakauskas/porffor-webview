@@ -1,10 +1,13 @@
 {
   "name": "porffor-desktop",
-  "version": "0.1.0",
-  "description": "Porffor Desktop — native desktop apps using Porffor AOT + system WebView",
+  "version": "0.2.0",
+  "description": "Native desktop apps using Porffor AOT + system WebView",
   "private": true,
   "scripts": {
     "build": "make",
+    "dylib": "make dylib",
+    "run": "make run",
+    "run-counter": "make run-counter",
     "clean": "make clean"
   }
 }
