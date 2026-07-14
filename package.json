@@ -9,6 +9,9 @@
     "run": "make run",
     "run-counter": "make run-counter",
     "test": "make test",
+    "run-counter": "make run-counter",
+    "run-lib-demo": "make run-lib-demo",
+    "test": "make test",
     "clean": "make clean"
   }
 }

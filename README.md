@@ -28,23 +28,28 @@ macOS WebKit, Windows WebView2, and Linux WebKitGTK.
 ## Quick start
 
 ```bash
-# Install Porffor
+# Install Porffor + CMake
 npm install -g porffor
 
-# Build the webview dylib + examples
+# Build the webview dylib + the minimal app (bundles lib/porffor-desktop.js)
 make
 
 # Or just the dylib
 make dylib
 
-# Write your app (see app.js)
-# Compile and run:
-porf native app.js myapp && ./myapp
-
-# Or just:
+# Run the minimal app
 make run
+
+# Interactive IPC demo (counter)
+make run-counter
+
+# Headless tests
+make test
 ```
 
+Apps use the `pd_*` library API in [`lib/porffor-desktop.js`](lib/porffor-desktop.js);
+the IPC hash is hidden behind `pd_hash('action')`. See [`docs/library.md`](docs/library.md)
+for the full API and [`docs/ipc.md`](docs/ipc.md) for the internals.
 ## Examples
 
 ### Minimal (app.js)
