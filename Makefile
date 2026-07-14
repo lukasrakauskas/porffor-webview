@@ -4,6 +4,10 @@ APP     = app.js
 BIN     = build/porf-desktop
 BUILD   = build/webviewc
 TEST    = build/test_ipc
+# Static-link artifacts for single-binary builds (webview core + C wrapper
+# linked into the app instead of dlopen'd at runtime). Produced by `dylib`.
+STATIC_OBJ = build/porffor-webview.o
+WEBVIEW_A  = build/libwebview.a
 
 # Bundle the library ahead of an app, expand pd_hash() macros to literals,
 # then compile. Porffor AOT compiles one flat file (no module system), so
@@ -18,6 +22,26 @@ define bundle
 	porf native $(2) $(3)
 endef
 
+# Like `bundle`, but links a SINGLE self-contained binary: porf c -> C source,
+# static-link.js rewrites the FFI from dlopen()/dlsym() to link-time `extern`
+# (so the C wrapper + webview core are linked in, not loaded at runtime),
+# then cc links the static archives + system frameworks. macOS-only for now.
+# ponytail: Linux/Win final-link needs the platform's webkit2gtk / WebView2
+# flags instead of the Cocoa/WebKit frameworks below.
+define bundle-static
+	mkdir -p $(dir $(2))
+	cat $(LIB) $(1) > $(2).pre
+	node tools/gen-hashes.js $(2).pre $(2)
+	rm -f $(2).pre
+	porf c $(2) $(2).c
+	node tools/static-link.js $(2).c
+	cc $(2).c $(STATIC_OBJ) -Wl,-force_load,$(WEBVIEW_A) \
+		-framework Cocoa -framework WebKit -framework Foundation \
+		-lc++ -lm -fno-exceptions -ffunction-sections -fdata-sections -O3 \
+		-o $(3)
+	rm -f $(2) $(2).c
+endef
+
 default: dylib app
 
 dylib:
@@ -25,14 +49,23 @@ dylib:
 	cmake -S src/webviewc -B $(BUILD) -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
 	cmake --build $(BUILD) --config Release
 	cp $(BUILD)/libporffor-webview.dylib $(DYLIB)
+	cp $(BUILD)/CMakeFiles/porffor-webview.dir/porffor-webview.c.o $(STATIC_OBJ)
+	cp $(BUILD)/_deps/webview-build/core/libwebview.a $(WEBVIEW_A)
 
 app: dylib
 	$(call bundle,$(APP),build/app.bundled.js,$(BIN))
 
 counter: dylib
 	mkdir -p examples/counter/build
-	cp $(DYLIB) examples/counter/build/webview.dylib
-	$(call bundle,examples/counter/app.js,examples/counter/build/app.bundled.js,examples/counter/build/porf-desktop)
+	$(call bundle-static,examples/counter/app.js,examples/counter/build/app.bundled.js,examples/counter/build/porf-desktop)
+	# Wrap the single binary in a .app bundle so Finder launches it via
+	# LaunchServices (a bare CLI tool double-clicked in Finder opens Terminal;
+	# an APPL bundle opens directly). The binary is self-contained (statically
+	# linked, no dylib lookup), so it runs from any cwd -- including the bundle.
+	rm -rf examples/counter/build/counter.app
+	mkdir -p examples/counter/build/counter.app/Contents/MacOS
+	cp examples/counter/build/porf-desktop examples/counter/build/counter.app/Contents/MacOS/porf-desktop
+	cp examples/counter/Info.plist examples/counter/build/counter.app/Contents/Info.plist
 
 lib-demo: dylib
 	mkdir -p examples/lib-demo/build
@@ -50,7 +83,7 @@ run: app
 	./$(BIN)
 
 run-counter: counter
-	cd examples/counter && ./build/porf-desktop
+	open examples/counter/build/counter.app
 
 run-lib-demo: lib-demo
 	cd examples/lib-demo && ./build/lib-demo
@@ -73,7 +106,7 @@ $(TEST): src/webviewc/test/test_ipc.c src/webviewc/porffor-webview.c src/webview
 
 clean:
 	rm -rf build
-	rm -f examples/counter/build/webview.dylib examples/counter/build/porf-desktop examples/counter/build/app.bundled.js
+	rm -rf examples/counter/build
 	rm -rf examples/lib-demo/build
 	rm -rf examples/ipc/build
 
