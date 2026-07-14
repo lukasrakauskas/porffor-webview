@@ -32,6 +32,7 @@ int main(void) {
       printf("MSG: code=%d arg=%s\n",
         porffor_webview_msg_code(wv),
         porffor_webview_msg_arg(wv));
+      porffor_webview_read_msg(wv);
     }
     usleep(10000);
   }

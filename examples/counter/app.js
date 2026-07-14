@@ -24,14 +24,14 @@ var H_INC = 0;
 var H_DEC = 0;
 {
   var h = 0;
-  var s = 'incre';
-  for (var i = 0; i < s.length; i++) { var c = s.charCodeAt(i); h = h * 31 + c; }
+  var s = 'increment';
+  for (var i = 0; i < s.length; i++) { var c = s.charCodeAt(i); h = (h * 31 + c) % 1000000007; }
   H_INC = h;
 }
 {
   var h = 0;
-  var s = 'decre';
-  for (var i = 0; i < s.length; i++) { var c = s.charCodeAt(i); h = h * 31 + c; }
+  var s = 'decrement';
+  for (var i = 0; i < s.length; i++) { var c = s.charCodeAt(i); h = (h * 31 + c) % 1000000007; }
   H_DEC = h;
 }
 

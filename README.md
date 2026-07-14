@@ -65,7 +65,17 @@ make run-counter
 
 Buttons in the webview call `window.__porffor('increment')` which the C layer
 intercepts via `webview_bind()`. The Porffor code polls `read_msg()` and calls
-`eval()` to update the counter — avoiding Porffor-side string+number concatenation.
+eval()` to update the counter — avoiding Porffor-side string+number concatenation.
+
+### IPC self-test (examples/ipc/)
+
+End-to-end regression check for the IPC path: the page auto-fires
+`window.__porffor('testaction')` on load; the Porffor loop reads it back and
+verifies the action hash matches. Prints `IPC_OK` / `NO_DROPS` on success.
+
+```bash
+make run-ipc
+```
 
 ## FFI API
 
@@ -86,28 +96,42 @@ All functions are exposed via `Porffor.dlopen("./build/webview.dylib", ...)`.
 | `porffor_webview_has_msg` | `i32 handle` | `i32 0/1` | Message pending? |
 | `porffor_webview_msg_code` | `i32 handle` | `i32 hash` | Peek message hash (no consume) |
 | `porffor_webview_read_msg` | `i32 handle` | `i32 hash` | Read & consume message hash |
-| `porffor_webview_msg_arg` | `i32 handle` | `buffer` | Read & consume message arg |
+| `porffor_webview_msg_arg` | `i32 handle` | `buffer` | Peek message arg (no consume) |
+| `porffor_webview_msg_dropped` | `i32 handle` | `i32 count` | Messages dropped (queue full), resets |
 
 ### Notes
 
 - `buffer` parameters receive a null-terminated string (Porffor passes the raw pointer).
-- Message arg is consumed on read (pop from queue). Call `msg_arg` after `has_msg`.
-- `msg_code` returns a simple 31-base hash of the first 32 chars of the JSON request.
+- `msg_code` and `msg_arg` peek the next message (no consume); `read_msg` consumes it. Call after `has_msg`.
+- `msg_code` is a poly-31 / mod 1e9+7 hash of the first argument (the action name). Compute the same in JS to match (see `examples/counter`).
 - Handle 0 = invalid/error.
+
+Full IPC behaviour, reasoning, and known ceilings are documented in
+[`docs/ipc.md`](docs/ipc.md). Run `make test` for the headless unit tests
+and `make run-ipc` for the end-to-end round-trip.
 
 ## IPC architecture
 
 ```
-webview JS ─── window.__porffor('action') ──► C binding callback
-                                                   │
-                                              stores {code, arg}
-                                                   │
-Porffor ◄── msg_code() / msg_arg() ───────── reads + clears
+webview JS --- window.__porffor('action', ...args) ---> on_ipc (runs on poll thread)
+                                                              |
+                                          hash action name -> store {code, raw JSON}
+                                                              |
+                              drop-newest if queue full (see msg_dropped)
+                                                              |
+Porffor <-- msg_code() / msg_arg() (peek) ---- read_msg() consumes ---- same thread
 ```
 
-- Webview → Porffor: `window.__porffor(json_string)` → queued in ring buffer (use `read_msg` to consume)
-- Porffor → Webview: `webview_eval()` for JS evaluation or `webview_set_html()` for page replacement
-
+- Webview -> Porffor: `window.__porffor('action', ...args)` -> JSON request queued in a
+  per-window ring buffer (64 slots). `code` is a poly-31 / mod 1e9+7 hash of the action
+  name (full string, so `open` and `open-file` don't collide); `arg` is the raw JSON.
+- Consumer flow (same thread that pumps events): `while (has_msg) { code = msg_code;
+  arg = msg_arg; ...dispatch...; read_msg; }`. `msg_code`/`msg_arg` peek; `read_msg`
+  consumes. `msg_dropped` reports messages lost when the queue filled.
+- Porffor -> Webview: `webview_eval()` for JS, or `webview_set_html()` to replace the page.
+- Threading: `on_ipc` fires synchronously on the thread calling `poll`/`run`; consume on
+  the same thread -- no lock needed. To pump and consume on different threads, add a mutex
+  around head/tail/slot access.
 ## Project structure
 
 ```
@@ -146,8 +170,8 @@ desktop-js/
 
 ## Limitations
 
-- Porffor's FFI only supports i32/void return types; string returns (`msg_arg`) use a
-  static buffer — consume before calling another string function.
+- Porffor's FFI only supports i32/void return types; `msg_arg` returns a pointer into a
+  per-context stable buffer -- valid until the next `msg_arg` call.
 - Porffor's JS is experimental AOT compilation — long string concatenation may be buggy;
   prefer single string literals.
 - No hot reload, DevTools, or rich framework features.

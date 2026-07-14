@@ -1,8 +1,8 @@
 #include "porffor-webview.h"
 #include "webview/webview.h"
+
 #include <stdlib.h>
 #include <string.h>
-#include <stdint.h>
 
 #ifdef __APPLE__
 #import <Cocoa/Cocoa.h>
@@ -12,55 +12,101 @@
 #include <gtk/gtk.h>
 #endif
 
-#define MAX_CTX 64
-#define MAX_MSGS 64
+#define MAX_CTX     64
+#define MAX_MSGS    64
 #define MAX_MSG_LEN 1024
 
+/* IPC hash: polynomial base-31 modulo a ~1e9 prime.
+   Kept under 2^33 at every step (h < 1e9, h*31 < 3.1e10) so Porffor's f64
+   arithmetic reproduces it bit-for-bit in JS -- no Math.imul / 32-bit wrap
+   needed. Hashes the FULL action name, so 'open' and 'open-file' no longer
+   collide. See the matching hash in examples/counter/app.js. */
+#define IPC_HASH_P 1000000007u
+
 typedef struct {
-  int code;
-  char arg[MAX_MSG_LEN];
+  unsigned int code;          /* hash of the action name */
+  char arg[MAX_MSG_LEN];      /* raw JSON request, e.g. '["increment",5]' */
 } msg_t;
 
 typedef struct {
   webview_t wv;
   int used;
   msg_t msgs[MAX_MSGS];
-  volatile int msg_head;
-  volatile int msg_tail;
-  volatile int terminated;
+  unsigned int msg_head;      /* next write index (compared mod MAX_MSGS) */
+  unsigned int msg_tail;      /* next read index  (compared mod MAX_MSGS) */
+  unsigned int dropped;       /* messages dropped because the queue was full */
+  char last_arg[MAX_MSG_LEN]; /* stable buffer returned by msg_arg() */
+  int terminated;             /* set by terminate(), read by poll()/run() */
 } ctx_t;
 
 static ctx_t contexts[MAX_CTX];
 
-/* Hash the first N chars of a string using polynomial hash.
-   N=5 stays within int32 range (no overflow) and matches
-   Porffor's f64 arithmetic precisely (no precision loss). */
-#define IPC_HASH_N 5
-
-static int hash_action(const char* s) {
-  int h = 0;
-  for (int i = 0; i < IPC_HASH_N && s[i] && s[i] != '"'; i++) {
-    h = h * 31 + (unsigned char)s[i];
+/* Hash the first JSON string argument of req, unescaping standard JSON
+   escapes. The action name is the first argument: window.__porffor('action', ...).
+   Scans in place so action names of any length hash without a fixed buffer. */
+static unsigned int hash_first_string(const char* req) {
+  unsigned long long h = 0;
+  if (!req) return 0;
+  const char* p = req;
+  while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+  if (*p != '[') return 0;
+  p++;
+  while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+  if (*p != '"') return 0;    /* first arg must be a string (the action name) */
+  p++;
+  while (*p && *p != '"') {
+    unsigned char c = (unsigned char)*p++;
+    if (c == '\\' && *p) {
+      char e = *p++;
+      switch (e) {
+        case 'n': c = '\n'; break;
+        case 't': c = '\t'; break;
+        case 'r': c = '\r'; break;
+        case 'b': c = '\b'; break;
+        case 'f': c = '\f'; break;
+        case '"': c = '"'; break;
+        case '\\': c = '\\'; break;
+        case '/': c = '/'; break;
+        /* ponytail: \uXXXX not decoded; action names are ASCII identifiers.
+           Add UTF-8 decode here if non-ASCII action names are ever needed. */
+        default: c = (unsigned char)e; break;
+      }
+    }
+    h = (h * 31u + c) % IPC_HASH_P;
   }
-  return h;
+  return (unsigned int)h;
 }
 
-/* Binding callback for IPC: JS calls window.__porffor(...)
-   req = JSON array of arguments, e.g. '["increment"]'
-   The action name starts at req+2 (after the opening '["'). */
+/* IPC binding callback. JS calls window.__porffor('action', ...args); webview
+   delivers req as a JSON array, e.g. '["increment",5]'.
+   Threading: this fires synchronously on the thread that pumps the event loop
+   (porffor_webview_poll / _run). The consumer reads from the SAME thread, so no
+   lock is needed. If you ever pump events on one thread and consume on another,
+   add a mutex around head/tail/slot access. */
 static void on_ipc(const char* id, const char* req, void* arg) {
   ctx_t* ctx = (ctx_t*)arg;
+
+  /* Drop-newest on a full queue: never overwrite an unread message.
+     (head - tail) is the pending count, correct across unsigned wraparound
+     because it can never reach 2^32 -- we drop at MAX_MSGS. */
+  if (ctx->msg_head - ctx->msg_tail >= MAX_MSGS) {
+    ctx->dropped++;
+    webview_return(ctx->wv, id, 0, "\"overflow\"");
+    return;
+  }
+
   msg_t* msg = &ctx->msgs[ctx->msg_head % MAX_MSGS];
-  int len = (int)strlen(req);
+  size_t len = req ? strlen(req) : 0;
   if (len > MAX_MSG_LEN - 1) len = MAX_MSG_LEN - 1;
-  memcpy(msg->arg, req, len);
+  if (len) memcpy(msg->arg, req, len);
   msg->arg[len] = 0;
-  msg->code = hash_action(req + 2);
+  msg->code = hash_first_string(req);
+
   ctx->msg_head++;
   webview_return(ctx->wv, id, 0, "\"ok\"");
 }
 
-/* Return an i32 handle (index into contexts table) */
+/* Return a 1-based handle (index into contexts); 0 means invalid/error. */
 int porffor_webview_create(int debug) {
   int idx = -1;
   for (int i = 0; i < MAX_CTX; i++) {
@@ -75,10 +121,11 @@ int porffor_webview_create(int debug) {
   ctx->used = 1;
   ctx->msg_head = 0;
   ctx->msg_tail = 0;
+  ctx->dropped = 0;
   ctx->terminated = 0;
+  ctx->last_arg[0] = 0;
 
   webview_bind(ctx->wv, "__porffor", on_ipc, ctx);
-  /* Return 1-based index so handle 0 means invalid */
   return idx + 1;
 }
 
@@ -175,6 +222,16 @@ void porffor_webview_terminate(int wv) {
   ctx->terminated = 1;
 }
 
+/* --- IPC consumer API -----------------------------------------------------
+   has_msg:     queue non-empty?
+   msg_code:    peek the action hash of the next message (no consume)
+   msg_arg:     peek the raw JSON of the next message (no consume); the returned
+                pointer is stable until the next msg_arg() call
+   read_msg:    consume the next message, return its action hash
+   msg_dropped: count of messages dropped since last call (resets to 0)
+   Typical flow: while (has_msg) { code = msg_code; arg = msg_arg; ...; read_msg; }
+   -------------------------------------------------------------------------- */
+
 int porffor_webview_has_msg(int wv) {
   ctx_t* ctx = get_ctx(wv);
   if (!ctx) return 0;
@@ -185,16 +242,7 @@ int porffor_webview_msg_code(int wv) {
   ctx_t* ctx = get_ctx(wv);
   if (!ctx) return 0;
   if (ctx->msg_head == ctx->msg_tail) return 0;
-  return ctx->msgs[ctx->msg_tail % MAX_MSGS].code;
-}
-
-int porffor_webview_read_msg(int wv) {
-  ctx_t* ctx = get_ctx(wv);
-  if (!ctx) return 0;
-  if (ctx->msg_head == ctx->msg_tail) return 0;
-  int code = ctx->msgs[ctx->msg_tail % MAX_MSGS].code;
-  ctx->msg_tail++;
-  return code;
+  return (int)ctx->msgs[ctx->msg_tail % MAX_MSGS].code;
 }
 
 const char* porffor_webview_msg_arg(int wv) {
@@ -202,6 +250,24 @@ const char* porffor_webview_msg_arg(int wv) {
   if (!ctx) return "";
   if (ctx->msg_head == ctx->msg_tail) return "";
   msg_t* msg = &ctx->msgs[ctx->msg_tail % MAX_MSGS];
+  memcpy(ctx->last_arg, msg->arg, MAX_MSG_LEN);
+  ctx->last_arg[MAX_MSG_LEN - 1] = 0;
+  return ctx->last_arg;
+}
+
+int porffor_webview_read_msg(int wv) {
+  ctx_t* ctx = get_ctx(wv);
+  if (!ctx) return 0;
+  if (ctx->msg_head == ctx->msg_tail) return 0;
+  int code = (int)ctx->msgs[ctx->msg_tail % MAX_MSGS].code;
   ctx->msg_tail++;
-  return msg->arg;
+  return code;
+}
+
+int porffor_webview_msg_dropped(int wv) {
+  ctx_t* ctx = get_ctx(wv);
+  if (!ctx) return 0;
+  int d = (int)ctx->dropped;
+  ctx->dropped = 0;
+  return d;
 }

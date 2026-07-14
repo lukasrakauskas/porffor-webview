@@ -8,6 +8,7 @@
     "dylib": "make dylib",
     "run": "make run",
     "run-counter": "make run-counter",
+    "test": "make test",
     "clean": "make clean"
   }
 }
